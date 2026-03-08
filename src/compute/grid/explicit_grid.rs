@@ -297,6 +297,15 @@ pub(super) fn initialize_grid_tracks(
     // Mark first and last grid lines as collapsed
     tracks.first_mut().unwrap().collapse();
     tracks.last_mut().unwrap().collapse();
+
+    // Per CSS Grid spec, gutters on either side of a collapsed track should also be collapsed.
+    // The auto-fit loop above only collapses the gutter AFTER each collapsed track; this pass
+    // also collapses the gutter BEFORE any collapsed track.
+    for i in (0..tracks.len()).step_by(2) {
+        if i + 1 < tracks.len() && tracks[i + 1].is_collapsed {
+            tracks[i].collapse();
+        }
+    }
 }
 
 /// Utility function for repeating logic of creating implicit tracks
