@@ -1230,30 +1230,34 @@ fn expand_flexible_tracks(
                     .unwrap_or(0.0),
             );
 
-            // If using this flex fraction would cause the grid to be smaller than the grid container’s min-width/height (or larger than the
-            // grid container’s max-width/height), then redo this step, treating the free space as definite and the available grid space as equal
-            // to the grid container’s inner size when it’s sized to its min-width/height (max-width/height).
-            // (Note: min_size takes precedence over max_size)
-            let hypothetical_grid_size: f32 = axis_tracks
-                .iter()
-                .map(|track| {
-                    if track.max_track_sizing_function.is_fr() {
-                        let track_flex_factor = track.max_track_sizing_function.0.value();
-                        f32_max(track.base_size, track_flex_factor * flex_fraction)
-                    } else {
-                        track.base_size
-                    }
-                })
-                .sum();
-            let axis_min_size = axis_min_size.unwrap_or(0.0);
-            let axis_max_size = axis_max_size.unwrap_or(f32::INFINITY);
-            if hypothetical_grid_size < axis_min_size {
-                find_size_of_fr(axis_tracks, axis_min_size)
-            } else if hypothetical_grid_size > axis_max_size {
-                find_size_of_fr(axis_tracks, axis_max_size)
-            } else {
-                flex_fraction
-            }
+            flex_fraction
+        }
+    };
+
+    // If using this flex fraction would cause the grid to be smaller than the grid container’s min-width/height (or larger than the
+    // grid container’s max-width/height), then redo this step, treating the free space as definite and the available grid space as equal
+    // to the grid container’s inner size when it’s sized to its min-width/height (max-width/height).
+    // (Note: min_size takes precedence over max_size)
+    let flex_fraction = {
+        let hypothetical_grid_size: f32 = axis_tracks
+            .iter()
+            .map(|track| {
+                if track.max_track_sizing_function.is_fr() {
+                    let track_flex_factor = track.max_track_sizing_function.0.value();
+                    f32_max(track.base_size, track_flex_factor * flex_fraction)
+                } else {
+                    track.base_size
+                }
+            })
+            .sum();
+        let axis_min_size = axis_min_size.unwrap_or(0.0);
+        let axis_max_size = axis_max_size.unwrap_or(f32::INFINITY);
+        if hypothetical_grid_size < axis_min_size {
+            find_size_of_fr(axis_tracks, axis_min_size)
+        } else if hypothetical_grid_size > axis_max_size {
+            find_size_of_fr(axis_tracks, axis_max_size)
+        } else {
+            flex_fraction
         }
     };
 
