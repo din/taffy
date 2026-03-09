@@ -28,6 +28,7 @@
 
 use core::ops::Range;
 
+use crate::util::sys::Vec;
 use crate::{AvailableSpace, Clear, FloatDirection, Point, Size};
 
 /// An empty "slot" that avoids floats that is suitable for non-floated content
@@ -207,11 +208,11 @@ impl FloatContext {
     fn subdivide_segment(&mut self, idx: usize, divide_at_y: f32) {
         let old_segment = &mut self.segments[idx];
         let new_segment = Segment { insets: old_segment.insets, y: divide_at_y..old_segment.y.end };
-        if !old_segment.y.contains(&divide_at_y) || old_segment.y.start == divide_at_y {
-            dbg!(&old_segment);
-            dbg!(divide_at_y);
-            assert!(old_segment.y.contains(&divide_at_y) && old_segment.y.start != divide_at_y);
-        }
+        assert!(
+            old_segment.y.contains(&divide_at_y) && old_segment.y.start != divide_at_y,
+            "subdivide_segment: divide_at_y={divide_at_y} not in segment {:?}",
+            old_segment.y,
+        );
         old_segment.y.end = divide_at_y;
 
         self.segments.splice((idx + 1)..(idx + 1), core::iter::once(new_segment));
