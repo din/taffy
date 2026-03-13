@@ -290,6 +290,17 @@ fn compute_preliminary(tree: &mut impl LayoutFlexboxContainer, node: NodeId, inp
             .maybe_resolve(inner_container_size, |val, basis| tree.calc(val, basis))
             .unwrap_or(0.0);
         constants.gap.set_main(constants.dir, new_gap);
+
+        // Re-resolve flex item padding/border now that the container's main size is known.
+        // Calc expressions like `max(8px, 2%)` need the resolved container width as basis.
+        let resolved_node_inner_size = constants.node_inner_size;
+        for line in &mut flex_lines {
+            for item in line.items.iter_mut() {
+                let child_style = tree.get_flexbox_child_style(item.node);
+                item.padding = child_style.padding().resolve_or_zero(resolved_node_inner_size.width, |val, basis| tree.calc(val, basis));
+                item.border = child_style.border().resolve_or_zero(resolved_node_inner_size.width, |val, basis| tree.calc(val, basis));
+            }
+        }
     }
 
     // 6. Resolve the flexible lengths of all the flex items to find their used main size.
