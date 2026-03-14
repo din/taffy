@@ -1,7 +1,7 @@
 //! Style types for representing lengths / sizes
 use super::CompactLength;
 use crate::geometry::Rect;
-use crate::style_helpers::{FromLength, FromPercent, TaffyAuto, TaffyZero};
+use crate::style_helpers::{FromLength, FromPercent, TaffyAuto, TaffyFitContent, TaffyMaxContent, TaffyMinContent, TaffyZero};
 
 /// A unit of linear measurement
 ///
@@ -213,6 +213,18 @@ impl FromPercent for Dimension {
         Self::percent(value.into())
     }
 }
+impl TaffyMinContent for Dimension {
+    const MIN_CONTENT: Self = Self(CompactLength::MIN_CONTENT);
+}
+impl TaffyMaxContent for Dimension {
+    const MAX_CONTENT: Self = Self(CompactLength::MAX_CONTENT);
+}
+impl TaffyFitContent for Dimension {
+    fn fit_content(lp: LengthPercentage) -> Self {
+        Self(CompactLength::fit_content(lp))
+    }
+}
+
 impl From<LengthPercentage> for Dimension {
     fn from(input: LengthPercentage) -> Self {
         Self(input.0)
@@ -282,6 +294,55 @@ impl Dimension {
     #[inline(always)]
     pub fn is_auto(self) -> bool {
         self.0.is_auto()
+    }
+
+    /// The min-content intrinsic size keyword
+    #[inline(always)]
+    pub const fn min_content() -> Self {
+        Self(CompactLength::min_content())
+    }
+
+    /// The max-content intrinsic size keyword
+    #[inline(always)]
+    pub const fn max_content() -> Self {
+        Self(CompactLength::max_content())
+    }
+
+    /// The fit-content intrinsic size keyword with an absolute length limit
+    #[inline(always)]
+    pub const fn fit_content_px(limit: f32) -> Self {
+        Self(CompactLength::fit_content_px(limit))
+    }
+
+    /// The fit-content intrinsic size keyword with a percentage limit
+    #[inline(always)]
+    pub const fn fit_content_percent(limit: f32) -> Self {
+        Self(CompactLength::fit_content_percent(limit))
+    }
+
+    /// Returns true if value is min-content
+    #[inline(always)]
+    pub fn is_min_content(self) -> bool {
+        self.0.is_min_content()
+    }
+
+    /// Returns true if value is max-content
+    #[inline(always)]
+    pub fn is_max_content(self) -> bool {
+        self.0.is_max_content()
+    }
+
+    /// Returns true if value is fit-content
+    #[inline(always)]
+    pub fn is_fit_content(self) -> bool {
+        self.0.is_fit_content()
+    }
+
+    /// Returns true if value is an intrinsic sizing keyword (min-content, max-content, or fit-content).
+    /// Note: Unlike CompactLength::is_intrinsic(), this does NOT include auto.
+    #[inline(always)]
+    pub fn is_intrinsic(self) -> bool {
+        self.is_min_content() || self.is_max_content() || self.is_fit_content()
     }
 
     /// Get the raw `CompactLength` tag

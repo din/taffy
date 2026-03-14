@@ -198,6 +198,10 @@ pub trait LayoutPartialTree: TraversePartialTree {
 
     /// Compute the specified node's size or full layout given the specified constraints
     fn compute_child_layout(&mut self, node_id: NodeId, inputs: LayoutInput) -> LayoutOutput;
+
+    /// Clear cached layout for a child node. Called before final layout passes
+    /// so that calc expressions depending on parent size get re-resolved.
+    fn clear_child_cache(&mut self, _node_id: NodeId) {}
 }
 
 /// Trait used by the `compute_cached_layout` method which allows cached layout results to be stored and retrieved.

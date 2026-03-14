@@ -140,6 +140,7 @@ where
         },
         available_space,
     );
+
     let clamped_size = known_dimensions
         .or(node_size)
         .unwrap_or(measured_size + content_box_inset.sum_axes())

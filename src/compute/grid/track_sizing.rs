@@ -594,7 +594,18 @@ fn resolve_intrinsic_track_sizes<Tree: LayoutPartialTree>(
                             // However, in practice browsers only seem to apply this rule if the item is not a scroll container
                             // (note that overflow:hidden counts as a scroll container), giving the automatic minimum size of scroll
                             // containers (zero) precedence over the min-content contributions.
-                            AvailableSpace::MinContent | AvailableSpace::MaxContent
+                            //
+                            // Under a MinContent constraint, use the minimum contribution directly
+                            // (which respects min-width). Under MaxContent, use the limited
+                            // min-content contribution. This matches Chrome’s behavior where
+                            // min-content grids use min-width as the floor without expanding
+                            // auto tracks to fit content that could overflow.
+                            AvailableSpace::MinContent
+                                if !item.overflow.get(axis).is_scroll_container() =>
+                            {
+                                item_sizer.minimum_contribution(item, axis_tracks)
+                            }
+                            AvailableSpace::MaxContent
                                 if !item.overflow.get(axis).is_scroll_container() =>
                             {
                                 let axis_minimum_size = item_sizer.minimum_contribution(item, axis_tracks);

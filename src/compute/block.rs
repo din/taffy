@@ -1,6 +1,6 @@
 //! Computes the CSS block layout algorithm in the case that the block container being laid out contains only block-level boxes
 use crate::geometry::{Line, Point, Rect, Size};
-use crate::style::{AvailableSpace, CoreStyle, LengthPercentageAuto, Overflow, Position};
+use crate::style::{AvailableSpace, CoreStyle, Dimension, LengthPercentageAuto, Overflow, Position};
 use crate::style_helpers::TaffyMaxContent;
 use crate::tree::{CollapsibleMarginSet, Layout, LayoutInput, LayoutOutput, RunMode, SizingMode};
 use crate::tree::{LayoutPartialTree, LayoutPartialTreeExt, NodeId};
@@ -207,6 +207,13 @@ struct BlockItem {
     /// The `clear` style of the node
     clear: Clear,
 
+    /// The raw style width dimension (to detect intrinsic sizing keywords)
+    style_size_width: Dimension,
+    /// The raw style min-width dimension (to detect intrinsic sizing keywords)
+    style_min_size_width: Dimension,
+    /// The raw style max-width dimension (to detect intrinsic sizing keywords)
+    style_max_size_width: Dimension,
+
     /// The base size of this item
     size: Size<Option<f32>>,
     /// The minimum allowable size of this item
@@ -364,18 +371,18 @@ fn compute_inner(
 
     let box_sizing_adjustment =
         if style.box_sizing() == BoxSizing::ContentBox { padding_border_size } else { Size::ZERO };
-    let size = style
-        .size()
+    let raw_style_size = style.size();
+    let raw_style_min_size = style.min_size();
+    let raw_style_max_size = style.max_size();
+    let size = raw_style_size
         .maybe_resolve(parent_size, |val, basis| tree.calc(val, basis))
         .maybe_apply_aspect_ratio(aspect_ratio)
         .maybe_add(box_sizing_adjustment);
-    let min_size = style
-        .min_size()
+    let min_size = raw_style_min_size
         .maybe_resolve(parent_size, |val, basis| tree.calc(val, basis))
         .maybe_apply_aspect_ratio(aspect_ratio)
         .maybe_add(box_sizing_adjustment);
-    let max_size = style
-        .max_size()
+    let max_size = raw_style_max_size
         .maybe_resolve(parent_size, |val, basis| tree.calc(val, basis))
         .maybe_apply_aspect_ratio(aspect_ratio)
         .maybe_add(box_sizing_adjustment);
@@ -415,13 +422,77 @@ fn compute_inner(
     // 1. Generate items
     let mut items = generate_item_list(tree, node_id, container_content_box_size);
 
-    // 2. Compute container width
+    // 2. Resolve intrinsic min-width/max-width for the container itself
+    let min_size_width = if raw_style_min_size.width.is_intrinsic() {
+        let constraint = if raw_style_min_size.width.is_min_content() {
+            AvailableSpace::MinContent
+        } else {
+            AvailableSpace::MaxContent
+        };
+        let w = determine_content_based_container_width(tree, &items, constraint)
+            + content_box_inset.horizontal_axis_sum();
+        if raw_style_min_size.width.is_fit_content() {
+            let avail = available_space.width.into_option().unwrap_or(f32::INFINITY);
+            Some(w.min(avail))
+        } else {
+            Some(w)
+        }
+    } else {
+        min_size.width
+    };
+    let max_size_width = if raw_style_max_size.width.is_intrinsic() {
+        let constraint = if raw_style_max_size.width.is_min_content() {
+            AvailableSpace::MinContent
+        } else {
+            AvailableSpace::MaxContent
+        };
+        let w = determine_content_based_container_width(tree, &items, constraint)
+            + content_box_inset.horizontal_axis_sum();
+        if raw_style_max_size.width.is_fit_content() {
+            let avail = available_space.width.into_option().unwrap_or(f32::INFINITY);
+            Some(w.min(avail))
+        } else {
+            Some(w)
+        }
+    } else {
+        max_size.width
+    };
+
+    // Compute container width
     let container_outer_width = known_dimensions.width.unwrap_or_else(|| {
-        let available_width = available_space.width.maybe_sub(content_box_inset.horizontal_axis_sum());
+        // Use appropriate constraint for intrinsic sizing keywords
+        let constraint = if raw_style_size.width.is_min_content() {
+            AvailableSpace::MinContent
+        } else if raw_style_size.width.is_max_content() {
+            AvailableSpace::MaxContent
+        } else {
+            available_space.width
+        };
+        let available_width = constraint.maybe_sub(content_box_inset.horizontal_axis_sum());
         let intrinsic_width = determine_content_based_container_width(tree, &items, available_width)
             + content_box_inset.horizontal_axis_sum();
-        intrinsic_width.maybe_clamp(min_size.width, max_size.width).maybe_max(Some(padding_border_size.width))
+        // For fit-content: clamp to available space
+        let intrinsic_width = if raw_style_size.width.is_fit_content() {
+            let max_available = available_space.width.into_option().unwrap_or(f32::INFINITY);
+            intrinsic_width.min(max_available)
+        } else {
+            intrinsic_width
+        };
+        intrinsic_width.maybe_clamp(min_size_width, max_size_width).maybe_max(Some(padding_border_size.width))
     });
+
+    // Re-resolve child padding/border if the container width was initially unknown.
+    // Calc expressions like max(8px, 2%) need the resolved container width as basis.
+    if container_content_box_size.width.is_none() {
+        let resolved_inner = container_outer_width - content_box_inset.horizontal_axis_sum();
+        let resolved_inner_size = Size { width: Some(resolved_inner), height: container_content_box_size.height };
+        for item in items.iter_mut() {
+            let child_style = tree.get_block_child_style(item.node_id);
+            item.padding = child_style.padding().resolve_or_zero(resolved_inner_size, |val, basis| tree.calc(val, basis));
+            item.border = child_style.border().resolve_or_zero(resolved_inner_size, |val, basis| tree.calc(val, basis));
+            item.padding_border_sum = (item.padding + item.border).sum_axes();
+        }
+    }
 
     // Short-circuit if computing size and both dimensions known
     if let (RunMode::ComputeSize, Some(container_outer_height)) = (run_mode, known_dimensions.height) {
@@ -557,6 +628,10 @@ fn generate_item_list(
             let is_in_same_bfc: bool =
                 is_block && !is_table && position != Position::Absolute && is_not_floated && !is_scroll_container;
 
+            let child_size = child_style.size();
+            let child_min_size = child_style.min_size();
+            let child_max_size = child_style.max_size();
+
             BlockItem {
                 node_id: child_node_id,
                 order: order as u32,
@@ -566,18 +641,18 @@ fn generate_item_list(
                 float,
                 #[cfg(feature = "float_layout")]
                 clear: child_style.clear(),
-                size: child_style
-                    .size()
+                style_size_width: child_size.width,
+                style_min_size_width: child_min_size.width,
+                style_max_size_width: child_max_size.width,
+                size: child_size
                     .maybe_resolve(node_inner_size, |val, basis| tree.calc(val, basis))
                     .maybe_apply_aspect_ratio(aspect_ratio)
                     .maybe_add(box_sizing_adjustment),
-                min_size: child_style
-                    .min_size()
+                min_size: child_min_size
                     .maybe_resolve(node_inner_size, |val, basis| tree.calc(val, basis))
                     .maybe_apply_aspect_ratio(aspect_ratio)
                     .maybe_add(box_sizing_adjustment),
-                max_size: child_style
-                    .max_size()
+                max_size: child_max_size
                     .maybe_resolve(node_inner_size, |val, basis| tree.calc(val, basis))
                     .maybe_apply_aspect_ratio(aspect_ratio)
                     .maybe_add(box_sizing_adjustment),
@@ -619,16 +694,15 @@ fn determine_content_based_container_width(
             .resolve_or_zero(available_space.width.into_option(), |val, basis| tree.calc(val, basis))
             .horizontal_axis_sum();
         let width = known_dimensions.width.unwrap_or_else(|| {
-            let size_and_baselines = tree.perform_child_layout(
+            tree.measure_child_size(
                 item.node_id,
                 known_dimensions,
                 Size::NONE,
                 available_space.map_width(|w| w.maybe_sub(item_x_margin_sum)),
                 SizingMode::InherentSize,
+                crate::AbsoluteAxis::Horizontal,
                 Line::TRUE,
-            );
-
-            size_and_baselines.size.width
+            )
         });
 
         let width = f32_max(width, item.padding_border_sum.width) + item_x_margin_sum;
@@ -809,19 +883,92 @@ fn perform_final_layout_on_in_flow_children(
                 }
             };
 
-            let known_dimensions = if item.is_table {
-                Size::NONE
+            // Resolve intrinsic min-width/max-width for this child
+            let child_min_size_width = if item.style_min_size_width.is_intrinsic() {
+                let constraint = if item.style_min_size_width.is_min_content() {
+                    AvailableSpace::MinContent
+                } else {
+                    AvailableSpace::MaxContent
+                };
+                let w = tree.measure_child_size(
+                    item.node_id,
+                    Size::NONE,
+                    parent_size,
+                    Size { width: constraint, height: available_space.height },
+                    SizingMode::ContentSize,
+                    crate::AbsoluteAxis::Horizontal,
+                    Line::FALSE,
+                );
+                if item.style_min_size_width.is_fit_content() {
+                    Some(w.min(stretch_width))
+                } else {
+                    Some(w)
+                }
             } else {
-                item.size
+                item.min_size.width
+            };
+
+            let child_max_size_width = if item.style_max_size_width.is_intrinsic() {
+                let constraint = if item.style_max_size_width.is_min_content() {
+                    AvailableSpace::MinContent
+                } else {
+                    AvailableSpace::MaxContent
+                };
+                let w = tree.measure_child_size(
+                    item.node_id,
+                    Size::NONE,
+                    parent_size,
+                    Size { width: constraint, height: available_space.height },
+                    SizingMode::ContentSize,
+                    crate::AbsoluteAxis::Horizontal,
+                    Line::FALSE,
+                );
+                if item.style_max_size_width.is_fit_content() {
+                    Some(w.min(stretch_width))
+                } else {
+                    Some(w)
+                }
+            } else {
+                item.max_size.width
+            };
+
+            let (known_dimensions, child_available_width) = if item.is_table {
+                (Size::NONE, AvailableSpace::Definite(stretch_width))
+            } else if item.style_size_width.is_intrinsic() {
+                // Intrinsic-width children: compute intrinsic width instead of stretching
+                let constraint = if item.style_size_width.is_min_content() {
+                    AvailableSpace::MinContent
+                } else {
+                    AvailableSpace::MaxContent
+                };
+                let intrinsic_width = tree.measure_child_size(
+                    item.node_id,
+                    Size::NONE,
+                    parent_size,
+                    Size { width: constraint, height: available_space.height },
+                    SizingMode::InherentSize,
+                    crate::AbsoluteAxis::Horizontal,
+                    Line::FALSE,
+                );
+                // For fit-content: clamp to available stretch width
+                let intrinsic_width = if item.style_size_width.is_fit_content() {
+                    intrinsic_width.min(stretch_width)
+                } else {
+                    intrinsic_width
+                };
+                let clamped = intrinsic_width.maybe_clamp(child_min_size_width, child_max_size_width);
+                let kd = item.size.map_width(|_| Some(clamped)).maybe_clamp(item.min_size, item.max_size);
+                (kd, AvailableSpace::Definite(clamped))
+            } else {
+                let kd = item.size
                     .map_width(|width| {
                         // TODO: Allow stretch-sizing to be conditional, as there are exceptions.
                         // e.g. Table children of blocks do not stretch fit
-                        Some(width.unwrap_or(stretch_width).maybe_clamp(item.min_size.width, item.max_size.width))
+                        Some(width.unwrap_or(stretch_width).maybe_clamp(child_min_size_width, child_max_size_width))
                     })
-                    .maybe_clamp(item.min_size, item.max_size)
+                    .maybe_clamp(item.min_size, item.max_size);
+                (kd, AvailableSpace::Definite(stretch_width))
             };
-
-            //
 
             let inputs = LayoutInput {
                 run_mode: RunMode::PerformLayout,
@@ -829,9 +976,13 @@ fn perform_final_layout_on_in_flow_children(
                 axis: RequestedAxis::Both,
                 known_dimensions,
                 parent_size,
-                available_space: available_space.map_width(|_| AvailableSpace::Definite(stretch_width)),
+                available_space: available_space.map_width(|_| child_available_width),
                 vertical_margins_are_collapsible: if item.is_in_same_bfc { Line::TRUE } else { Line::FALSE },
             };
+
+            // Clear child cache so calc expressions (e.g. max(8px, 2%)) that
+            // depend on parent_size get re-resolved with the correct basis.
+            tree.clear_child_cache(item.node_id);
 
             #[cfg(feature = "float_layout")]
             let clear_pos = block_ctx.cleared_threshold(item.clear).unwrap_or(0.0);
